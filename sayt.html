@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Yerli Xəbərlər (Gemini ilə)</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter srifti -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        /* Yükləmə spinneri üçün sadə animasiya */
+        .spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            border-left-color: #09f;
+            animation: spin 1s ease infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center justify-center p-4">
+
+    <div class="w-full max-w-3xl bg-white rounded-lg shadow-xl overflow-hidden">
+        <!-- Başlıq -->
+        <header class="bg-blue-600 text-white p-6">
+            <h1 class="text-3xl font-bold text-center">Ən Son Yerli Xəbərlər</h1>
+            <p class="text-center text-blue-100 mt-1">Gemini Gücü ilə</p>
+        </header>
+
+        <!-- Axtarış Sahəsi -->
+        <main class="p-6 md:p-8">
+            <div class="flex flex-col sm:flex-row gap-4">
+                <input
+                    type="text"
+                    id="search-input"
+                    placeholder="Məsələn: 'Bakıda ən son hadisələr'..."
+                    class="flex-grow w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-200"
+                />
+                <button
+                    id="search-button"
+                    class="w-full sm:w-auto bg-blue-600 text-white px-6 py-3 font-semibold rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition duration-200 shadow-md"
+                >
+                    Xəbərləri Tap
+                </button>
+            </div>
+
+            <!-- Nəticələr Sahəsi -->
+            <div id="results-container" class="mt-8">
+                <!-- Yükləmə İndikatoru -->
+                <div id="loading-spinner" class="hidden flex-col items-center justify-center text-gray-500">
+                    <div class="spinner"></div>
+                    <p class="mt-3">Xəbərlər axtarılır...</p>
+                </div>
+
+                <!-- Xəta Mesajı -->
+                <div id="error-message" class="hidden p-4 bg-red-100 text-red-700 rounded-lg"></div>
+
+                <!-- Başlanğıc Mesajı -->
+                <div id="initial-message" class="text-center text-gray-500 p-6 bg-gray-50 rounded-lg">
+                    <p>Zəhmət olmasa, ən son yerli xəbərləri tapmaq üçün yuxarıdakı sahəyə bir sorğu daxil edin.</p>
+                </div>
+
+                <!-- Dinamik Məzmun -->
+                <div id="content-output"></div>
+            </div>
+        </main>
+
+        <!-- Footer -->
+        <footer class="p-4 bg-gray-50 border-t border-gray-200">
+            <p class="text-center text-xs text-gray-400">
+                Bu sayt Gemini API tərəfindən təchiz edilmişdir. Məlumatlar Google Axtarış vasitəsilə təmin edilir.
+            </p>
+        </footer>
+    </div>
+
+    <script type="module">
+        // DOM elementlərini seçirik
+        const searchInput = document.getElementById('search-input');
+        const searchButton = document.getElementById('search-button');
+        const resultsContainer = document.getElementById('results-container');
+        const loadingSpinner = document.getElementById('loading-spinner');
+        const errorMessage = document.getElementById('error-message');
+        const initialMessage = document.getElementById('initial-message');
+        const contentOutput = document.getElementById('content-output');
+
+        // Gemini API üçün lazımi parametrlər
+        const apiKey = ""; // Canvas avtomatik olaraq təmin edəcək
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+        // Düyməyə klik hadisəsi
+        searchButton.addEventListener('click', fetchNews);
+        // Enter düyməsinə basıldıqda
+        searchInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                fetchNews();
+            }
+        });
+
+        /**
+         * API-yə təkrar cəhdlərlə sorğu göndərən funksiya
+         */
+        async function fetchWithRetry(url, options, retries = 3, delay = 1000) {
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.ok) {
+                        return response.json();
+                    }
+                    // 429 - Too Many Requests (API limiti)
+                    if (response.status === 429 && i < retries - 1) {
+                        console.warn(`Rate limited. Retrying in ${delay}ms...`);
+                        await new Promise(res => setTimeout(res, delay));
+                        delay *= 2; // Exponential backoff
+                    } else {
+                        // Digər xətalar
+                        throw new Error(`API request failed with status ${response.status}: ${await response.text()}`);
+                    }
+                } catch (error) {
+                    if (i === retries - 1) {
+                        console.error('Fetch failed after all retries:', error);
+                        throw error;
+                    }
+                }
+            }
+        }
+
+        /**
+         * Xəbərləri almaq üçün əsas funksiya
+         */
+        async function fetchNews() {
+            const userQuery = searchInput.value.trim();
+
+            if (!userQuery) {
+                displayError("Zəhmət olmasa, bir axtarış sorğusu daxil edin.");
+                return;
+            }
+
+            // Vəziyyəti sıfırlayırıq
+            loadingSpinner.classList.remove('hidden');
+            loadingSpinner.classList.add('flex');
+            initialMessage.classList.add('hidden');
+            errorMessage.classList.add('hidden');
+            contentOutput.innerHTML = '';
+
+            // Gemini üçün sistem təlimatı
+            const systemPrompt = `You are a helpful news assistant. The user is asking for local news in Azerbaijani. 
+Use Google Search to find the most recent, relevant news articles based on the user's query.
+Provide a concise summary of the top stories in Azerbaijani.
+After the summary, list the key sources with their titles and URIs. 
+Format the output in clean HTML (e.g., use <p> for paragraphs, <h2> for subheadings, <ul> and <li> for sources).
+If the query is vague, ask for a more specific location or topic.
+Do not include markdown (like \`\`\`).`;
+
+            // API payload
+            const payload = {
+                contents: [{
+                    parts: [{ text: userQuery }]
+                }],
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                },
+                tools: [{
+                    "google_search": {} // Google Axtarışı aktivləşdiririk
+                }],
+            };
+
+            try {
+                const result = await fetchWithRetry(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const candidate = result.candidates?.[0];
+
+                if (candidate && candidate.content?.parts?.[0]?.text) {
+                    const text = candidate.content.parts[0].text;
+                    let sourcesHtml = '';
+
+                    // Mənbələri (grounding metadata) çıxarırıq
+                    const groundingMetadata = candidate.groundingMetadata;
+                    if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                        const sources = groundingMetadata.groundingAttributions
+                            .map(attr => attr.web)
+                            .filter(web => web && web.uri && web.title); // Etibarlı mənbələri filtrləyirik
+                        
+                        // Duplikat mənbələri URI əsasında filtrləyirik
+                        const uniqueSources = [...new Map(sources.map(item => [item.uri, item])).values()];
+
+                        if (uniqueSources.length > 0) {
+                            sourcesHtml = '<h3 class="text-xl font-semibold mt-6 mb-3 border-t pt-4">Mənbələr</h3><ul class="list-disc list-inside space-y-2">';
+                            uniqueSources.forEach(source => {
+                                sourcesHtml += `
+                                    <li class="text-gray-700">
+                                        <a href="${source.uri}" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline">
+                                            ${source.title || 'Mənbəyə keçid'}
+                                        </a>
+                                    </li>
+                                `;
+                            });
+                            sourcesHtml += '</ul>';
+                        }
+                    }
+
+                    // Nəticəni HTML olaraq göstəririk
+                    contentOutput.innerHTML = `
+                        <div class="prose max-w-none text-gray-800">
+                            ${text}
+                        </div>
+                        ${sourcesHtml}
+                    `;
+                    
+                } else {
+                    displayError("Nəticə tapılmadı və ya cavab formatı düzgün deyil.");
+                }
+
+            } catch (error) {
+                console.error("API Error:", error);
+                displayError("Xəbərlər gətirilərkən xəta baş verdi. Zəhmət olmasa, bir az sonra yenidən cəhd edin.");
+            } finally {
+                // Yükləməni dayandırırıq
+                loadingSpinner.classList.add('hidden');
+                loadingSpinner.classList.remove('flex');
+            }
+        }
+
+        /**
+         * İstifadəçiyə xəta mesajı göstərir
+         */
+        function displayError(message) {
+            errorMessage.textContent = message;
+            errorMessage.classList.remove('hidden');
+            contentOutput.innerHTML = '';
+            initialMessage.classList.add('hidden');
+            loadingSpinner.classList.add('hidden');
+        }
+
+    </script>
+</body>
+</html>
